@@ -191,3 +191,7 @@ cmp.setup({
         end,
     },
 })
+
+require('lspconfig')['hls'].setup{
+  filetypes = { 'haskell', 'lhaskell', 'cabal' },
+}
