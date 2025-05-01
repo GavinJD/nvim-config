@@ -23,4 +23,4 @@ vim.cmd([[colorscheme gruvbox]])
 vim.opt.confirm = true
 
 -- gui options
-vim.opt.guifont = "IosevkaTerm Nerd Font Mono:h12"
+vim.opt.guifont = "IosevkaTerm Nerd Font Mono:h10"
