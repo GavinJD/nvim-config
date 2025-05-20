@@ -139,7 +139,22 @@ require("lazy").setup({
 local lsp_zero = require('lsp-zero')
 lsp_zero.extend_lspconfig()
 
+-- see: https://lsp-zero.netlify.app/docs/reference/lua-api.html#format-on-save-opts
+lsp_zero.format_on_save({
+  format_opts = {
+    async = false,
+    timeout_ms = 10000,
+  },
+  servers = {
+    ['lua_ls'] = {'lua'},
+    ['zls'] = {'zig'},
+  }
+})
+
 lsp_zero.on_attach(function(client, bufnr)
+    -- on zig I dont see inlay hints, maybe its disabled?
+    vim.lsp.inlay_hint.enable()
+
     -- see :help lsp-zero-keybindings
     -- to learn the available actions
     lsp_zero.default_keymaps({ buffer = bufnr, preserve_mappings = false })
