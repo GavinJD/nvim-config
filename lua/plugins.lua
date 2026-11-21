@@ -1,16 +1,41 @@
+-- The tree-sitter CLI can't find MSVC on this machine (it tries a bare `cl.exe`), so parsers are
+-- compiled with zig instead. CC/CFLAGS are only set while the install/update runs and then
+-- restored, so they never leak into cargo / rust-analyzer build scripts started from nvim.
+local function ts_with_compiler(fn)
+    if vim.fn.has("win32") == 0 or vim.fn.executable("zig") == 0 then
+        return fn()
+    end
+    local saved_cc, saved_cflags = vim.env.CC, vim.env.CFLAGS
+    vim.env.CC, vim.env.CFLAGS = "zig cc", "-target x86_64-windows-gnu"
+    local ok, err = pcall(fn)
+    vim.env.CC, vim.env.CFLAGS = saved_cc, saved_cflags
+    if not ok then error(err) end
+end
+
+local ts_parsers = { "c", "lua", "vim", "vimdoc", "query", "rust", "toml" }
+
 require("lazy").setup({
     {
+        -- `main` is the maintained branch; `master` is frozen and breaks on 0.12.
+        -- Needs the tree-sitter CLI (scoop install tree-sitter) and zig or a C compiler.
+        -- To add a language, add it to `ts_parsers` above (not :TSInstall, which skips the zig setup).
         "nvim-treesitter/nvim-treesitter",
-        build = ":TSUpdate",
+        branch = "main",
+        lazy = false,
+        build = function()
+            ts_with_compiler(function() require("nvim-treesitter").update():wait(300000) end)
+        end,
         config = function()
-            -- TODO: fix the env vars for msvc. Adding new languages without it breaks everything
-            local configs = require("nvim-treesitter.configs")
+            -- no-op when everything is already installed
+            ts_with_compiler(function() require("nvim-treesitter").install(ts_parsers):wait(300000) end)
 
-            configs.setup({
-                ensure_installed = { "c", "lua", "vim", "vimdoc", "rust", "toml" },
-                sync_install = false,
-                highlight = { enable = true },
-                indent = { enable = true },
+            -- highlighting + indent are no longer modules; start them per buffer
+            vim.api.nvim_create_autocmd("FileType", {
+                callback = function(args)
+                    if pcall(vim.treesitter.start, args.buf) then
+                        vim.bo[args.buf].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
+                    end
+                end,
             })
         end
     },
@@ -25,7 +50,6 @@ require("lazy").setup({
     },
     {
         'nvim-telescope/telescope.nvim',
-        branch = '0.1.x',
         dependencies = {
             'nvim-lua/plenary.nvim',
             'nvim-telescope/telescope-fzy-native.nvim'
@@ -36,13 +60,12 @@ require("lazy").setup({
             telescope.load_extension('fzy_native')
         end
     },
-    { "lukas-reineke/indent-blankline.nvim", main = "ibl",        opts = {} },
-    -- colorschemes
-    { "ellisonleao/gruvbox.nvim",            priority = 1000,     config = true },
-    { "catppuccin/nvim",                     name = "catppuccin", priority = 1000 },
-    { 'echasnovski/mini.pairs',              version = '*',       config = true },
+    { "lukas-reineke/indent-blankline.nvim", main = "ibl",    opts = {} },
+    -- colorscheme
+    { "ellisonleao/gruvbox.nvim",            priority = 1000, config = true },
+    { 'nvim-mini/mini.pairs',                version = '*',   config = true },
     {
-        'echasnovski/mini.tabline',
+        'nvim-mini/mini.tabline',
         version = '*',
         config = true,
         dependencies = {
@@ -56,74 +79,90 @@ require("lazy").setup({
         "folke/which-key.nvim",
         event = "VeryLazy",
         init = function()
-            vim.o.timeout = true
             vim.o.timeoutlen = 300
         end,
-        opts = {
-            -- your configuration comes here
-            -- or leave it empty to use the default settings
-            -- refer to the configuration section below
-        }
+        opts = {}
     },
 
     -- status line
     {
         'nvim-lualine/lualine.nvim',
         dependencies = {
-            'arkav/lualine-lsp-progress',
             'nvim-tree/nvim-web-devicons'
         },
-        config = function()
-            require('lualine').setup {
-                sections = {
-                    lualine_a = { 'mode' },
-                    lualine_b = { 'branch', 'diff', 'diagnostics' },
-                    lualine_c = { 'filename', 'lsp_progress' },
-                    lualine_x = { 'encoding', 'fileformat', 'filetype' },
-                    lualine_y = { 'progress' },
-                    lualine_z = { 'location' }
-                }
+        opts = {
+            sections = {
+                lualine_a = { 'mode' },
+                lualine_b = { 'branch', 'diff', 'diagnostics' },
+                lualine_c = { 'filename', 'lsp_status' },
+                lualine_x = { 'encoding', 'fileformat', 'filetype' },
+                lualine_y = { 'progress' },
+                lualine_z = { 'location' }
             }
-        end
+        }
     },
 
-    -- LSP stuff
+    -- LSP stuff (server config lives in lua/lsp.lua)
+    { 'neovim/nvim-lspconfig' }, -- only provides default server configs for vim.lsp.config
+    { 'mason-org/mason.nvim',    opts = {} },
     {
-        'VonHeikemen/lsp-zero.nvim',
-        branch = 'v3.x',
+        'mason-org/mason-lspconfig.nvim',
+        dependencies = { 'mason-org/mason.nvim', 'neovim/nvim-lspconfig' },
+        opts = {
+            -- calls vim.lsp.enable() for every server installed through mason
+            automatic_enable = {
+                exclude = { 'rust_analyzer' }, -- rustaceanvim manages rust-analyzer
+            },
+        },
     },
-    { 'williamboman/mason.nvim',      config = true },
     {
-        'williamboman/mason-lspconfig.nvim',
+        'saghen/blink.cmp',
+        version = '1.*', -- release tags ship a prebuilt fuzzy matcher binary
+        opts = {
+            keymap = {
+                -- <CR> accepts, <C-Space> opens the menu, <C-e> closes it
+                preset = 'enter',
+                -- "super tab": cycle the menu, otherwise jump through snippet placeholders
+                ['<Tab>'] = { 'select_next', 'snippet_forward', 'fallback' },
+                ['<S-Tab>'] = { 'select_prev', 'snippet_backward', 'fallback' },
+                ['<C-u>'] = { 'scroll_documentation_up', 'fallback' },
+                ['<C-d>'] = { 'scroll_documentation_down', 'fallback' },
+            },
+            completion = {
+                -- nothing selected until you pick something, so <CR> never accepts by accident
+                list = { selection = { preselect = false, auto_insert = true } },
+                documentation = { auto_show = true },
+            },
+            signature = { enabled = true },
+            sources = {
+                default = { 'lsp', 'path', 'snippets', 'buffer' },
+            },
+        },
     },
-    { 'neovim/nvim-lspconfig' },
-    { 'hrsh7th/cmp-nvim-lsp' },
-    { 'hrsh7th/nvim-cmp' },
-    { 'hrsh7th/cmp-nvim-lsp-signature-help' },
-    { 'L3MON4D3/LuaSnip' },
     {
         "mrcjkb/rustaceanvim",
-        version = '^4', -- Recommended
-        lazy = false,   -- This plugin is already lazy
-        config = function()
-            -- see: https://lsp-zero.netlify.app/v3.x/guide/quick-recipes.html#setup-with-rustaceanvim
-            vim.g.rustaceanvim = {
-                server = {
-                    capabilities = require('lsp-zero').get_capabilities(),
-                    on_attach = function(client, bufnr)
-                        vim.lsp.inlay_hint.enable(true)
-                        vim.keymap.set('n', '<F9>', function()
-                            vim.cmd.RustLsp('runnables')
-                        end, opts)
-                    end,
+        version = '^9',
+        lazy = false, -- This plugin is already lazy
+        init = function()
+            -- a function, so it is evaluated when the first rust buffer opens (after blink has loaded)
+            vim.g.rustaceanvim = function()
+                return {
+                    server = {
+                        capabilities = require('blink.cmp').get_lsp_capabilities(),
+                        on_attach = function(_, bufnr)
+                            vim.keymap.set('n', '<F9>', function()
+                                vim.cmd.RustLsp('runnables')
+                            end, { buffer = bufnr, desc = "Rust runnables" })
+                        end,
+                    }
                 }
-            }
+            end
         end
     },
     -- Latex stuff, used for commands to compile the file while editing
     {
         "lervag/vimtex",
-        lazy = false,     -- we don't want to lazy load VimTeX
+        lazy = false, -- we don't want to lazy load VimTeX
         -- tag = "v2.15", -- uncomment to pin to a specific release
         init = function()
             -- VimTeX configuration goes here, e.g.
@@ -135,78 +174,3 @@ require("lazy").setup({
         end
     },
 })
-
-local lsp_zero = require('lsp-zero')
-lsp_zero.extend_lspconfig()
-
--- see: https://lsp-zero.netlify.app/docs/reference/lua-api.html#format-on-save-opts
-lsp_zero.format_on_save({
-  format_opts = {
-    async = false,
-    timeout_ms = 10000,
-  },
-  servers = {
-    ['lua_ls'] = {'lua'},
-    ['zls'] = {'zig'},
-  }
-})
-
-lsp_zero.on_attach(function(client, bufnr)
-    -- on zig I dont see inlay hints, maybe its disabled?
-    vim.lsp.inlay_hint.enable()
-
-    -- see :help lsp-zero-keybindings
-    -- to learn the available actions
-    lsp_zero.default_keymaps({ buffer = bufnr, preserve_mappings = false })
-end)
-
-
---- if you want to know more about lsp-zero and mason.nvim
---- read this: https://github.com/VonHeikemen/lsp-zero.nvim/blob/v3.x/doc/md/guide/integrate-with-mason-nvim.md
-require('mason').setup({})
-require('mason-lspconfig').setup({
-    handlers = {
-        function(server_name)
-            require('lspconfig')[server_name].setup({})
-        end,
-        rust_analyzer = lsp_zero.noop,
-    },
-})
-
-local cmp = require('cmp')
-local cmp_action = lsp_zero.cmp_action()
-local cmp_format = lsp_zero.cmp_format()
-local luasnip = require('luasnip')
-
-cmp.setup({
-    sources = {
-        { name = 'nvim_lsp' },
-        { name = 'nvim_lsp_signature_help' },
-    },
-    -- show the completion source in menu, because we have multiple completion sources
-    formatting = cmp_format,
-    mapping = cmp.mapping.preset.insert({
-        -- `Enter` key to confirm completion
-        ['<CR>'] = cmp.mapping.confirm({ select = false }),
-
-        -- Ctrl+Space to trigger completion menu, note this requires disabling autocomplete
-        ['<C-Space>'] = cmp.mapping.complete(),
-
-        -- Scroll up and down in the completion documentation
-        ['<C-u>'] = cmp.mapping.scroll_docs(-4),
-        ['<C-d>'] = cmp.mapping.scroll_docs(4),
-
-        -- Super tab
-        ['<Tab>'] = cmp_action.luasnip_supertab(),
-        ['<S-Tab>'] = cmp_action.luasnip_shift_supertab(),
-    }),
-    snippet = {
-        expand = function(args)
-            luasnip.lsp_expand(args.body)
-        end,
-    },
-})
-
-require('lspconfig')['hls'].setup{
-  filetypes = { 'haskell', 'lhaskell', 'cabal' },
-}

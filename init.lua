@@ -1,6 +1,9 @@
--- bootstrap lazy.vim
+-- leader must be set before lazy.nvim loads plugins, so plugin keymaps pick it up
+vim.g.mapleader = " "
+
+-- bootstrap lazy.nvim
 local lazypath = vim.fn.stdpath("data") .. "/lazy/lazy.nvim"
-if not (vim.uv or vim.loop).fs_stat(lazypath) then
+if not vim.uv.fs_stat(lazypath) then
     vim.fn.system({
         "git",
         "clone",
@@ -13,5 +16,6 @@ end
 vim.opt.rtp:prepend(lazypath)
 
 require("plugins")
+require("lsp")
 require("mapping")
 require("opts")
