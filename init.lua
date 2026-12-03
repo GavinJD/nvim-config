@@ -19,3 +19,4 @@ require("plugins")
 require("lsp")
 require("mapping")
 require("opts")
+require("machine").setup() -- machine-specific layers, see lua/machine/init.lua

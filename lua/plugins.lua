@@ -1,33 +1,40 @@
--- The tree-sitter CLI can't find MSVC on this machine (it tries a bare `cl.exe`), so parsers are
--- compiled with zig instead. CC/CFLAGS are only set while the install/update runs and then
--- restored, so they never leak into cargo / rust-analyzer build scripts started from nvim.
-local function ts_with_compiler(fn)
-    if vim.fn.has("win32") == 0 or vim.fn.executable("zig") == 0 then
-        return fn()
-    end
-    local saved_cc, saved_cflags = vim.env.CC, vim.env.CFLAGS
-    vim.env.CC, vim.env.CFLAGS = "zig cc", "-target x86_64-windows-gnu"
-    local ok, err = pcall(fn)
-    vim.env.CC, vim.env.CFLAGS = saved_cc, saved_cflags
-    if not ok then error(err) end
-end
+local machine = require("machine")
 
 local ts_parsers = { "c", "lua", "vim", "vimdoc", "query", "rust", "toml" }
+
+-- installs/updates parsers with the machine's compiler settings (see lua/machine/)
+local function ts_build(action)
+    if vim.fn.executable("tree-sitter") == 0 then
+        vim.notify("tree-sitter CLI not found; treesitter parsers won't be installed or updated",
+            vim.log.levels.WARN)
+        return
+    end
+    machine.with_ts_build_env(function() action(require("nvim-treesitter")):wait(300000) end)
+end
 
 require("lazy").setup({
     {
         -- `main` is the maintained branch; `master` is frozen and breaks on 0.12.
-        -- Needs the tree-sitter CLI (scoop install tree-sitter) and zig or a C compiler.
-        -- To add a language, add it to `ts_parsers` above (not :TSInstall, which skips the zig setup).
+        -- Needs the tree-sitter CLI and a C compiler on every machine.
+        -- To add a language, add it to `ts_parsers` above (not :TSInstall, which skips the
+        -- machine-specific compiler setup).
         "nvim-treesitter/nvim-treesitter",
         branch = "main",
         lazy = false,
         build = function()
-            ts_with_compiler(function() require("nvim-treesitter").update():wait(300000) end)
+            ts_build(function(ts) return ts.update() end)
         end,
         config = function()
-            -- no-op when everything is already installed
-            ts_with_compiler(function() require("nvim-treesitter").install(ts_parsers):wait(300000) end)
+            -- only touch the compiler when a parser is actually missing
+            -- ('parsers' matters: a language with only its queries present counts as installed
+            -- otherwise, and install() would skip it unless forced)
+            local installed = require("nvim-treesitter").get_installed("parsers")
+            local missing = vim.tbl_filter(function(lang)
+                return not vim.list_contains(installed, lang)
+            end, ts_parsers)
+            if #missing > 0 then
+                ts_build(function(ts) return ts.install(missing, { force = true }) end)
+            end
 
             -- highlighting + indent are no longer modules; start them per buffer
             vim.api.nvim_create_autocmd("FileType", {
